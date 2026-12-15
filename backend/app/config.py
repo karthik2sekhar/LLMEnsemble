@@ -42,7 +42,10 @@ class TemporalConfig:
         r'\bjust\s+announced\b',
         r'\bnew\s+in\s+\d{4}\b',
         r'\bas\s+of\s+\d{4}\b',
-        r'\bjanuary|february|march|april|may|june|july|august|september|october|november|december\b.*\b202[4-9]\b',
+        # Month name followed by a recent year, e.g. "March 2025". The group is
+        # required: without it, `|` splits the pattern and any lone month word
+        # ("May I ask...", "the march of progress") is flagged as temporal.
+        r'\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b.*\b202[4-9]\b',
     ]
     
     # Compiled patterns for efficiency

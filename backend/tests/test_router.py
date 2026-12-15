@@ -7,12 +7,58 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
 
-from app.services.router_service import RouterService, router_service
+from app.services.router_service import RouterService, router_service, detect_temporal_query
 from app.schemas import (
     QueryClassification, RoutingDecision, CostBreakdown,
     ComplexityLevel, QueryIntent, QueryDomain,
-    ModelResponse, TokenUsage, CacheStatus
+    ModelResponse, TokenUsage, CacheStatus, TemporalScope
 )
+
+
+class TestTemporalDetection:
+    """Test keyword/year-based temporal query detection."""
+
+    @pytest.mark.parametrize("question", [
+        "May I ask what photosynthesis is?",
+        "Explain the march of progress in science",
+        "Who wrote the novel August?",
+        "What does the word june mean in Latin?",
+    ])
+    def test_month_words_alone_are_not_temporal(self, question):
+        """A month word without a recent year must not flag the query as temporal.
+
+        Regression: the month regex lacked a group, so `|` split it into
+        separate alternatives and any lone month word matched.
+        """
+        result = detect_temporal_query(question)
+
+        assert result.is_temporal is False
+        assert result.temporal_scope == TemporalScope.EVERGREEN
+
+    @pytest.mark.parametrize("question", [
+        "What happened in March 2025?",
+        "Summarize the news from december of 2024",
+    ])
+    def test_month_with_recent_year_is_temporal(self, question):
+        """A month followed by a recent year is still detected."""
+        result = detect_temporal_query(question)
+
+        assert result.is_temporal is True
+        assert any("202" in kw for kw in result.detected_keywords)
+
+    def test_timeless_question_is_not_temporal(self):
+        """Plain factual questions stay evergreen."""
+        result = detect_temporal_query("What is photosynthesis?")
+
+        assert result.is_temporal is False
+        assert result.temporal_scope == TemporalScope.EVERGREEN
+
+    def test_temporal_keyword_is_detected(self):
+        """Explicit temporal keywords still trigger detection."""
+        result = detect_temporal_query("What are the latest AI models?")
+
+        assert result.is_temporal is True
+        assert "latest" in result.detected_keywords
 
 
 class TestQueryClassification:

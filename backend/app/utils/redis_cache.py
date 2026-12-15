@@ -168,7 +168,14 @@ class RedisCache:
         Returns True on success.
         """
         try:
-            ttl = ttl or self.default_ttl
+            # Compare against None: `ttl or default` would treat an explicit 0 as unset
+            if ttl is None:
+                ttl = self.default_ttl
+            if ttl <= 0:
+                # Nothing to store; also Redis SETEX rejects a non-positive expiry
+                await self.delete(key)
+                return True
+
             entry = CacheEntry(
                 value=value,
                 created_at=time.time(),

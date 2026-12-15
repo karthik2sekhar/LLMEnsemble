@@ -98,7 +98,8 @@ class CacheManager:
             self._cache[key] = CacheEntry(
                 value=value,
                 created_at=time.time(),
-                ttl=ttl or self.default_ttl
+                # Compare against None: `ttl or default` would treat an explicit 0 as unset
+                ttl=self.default_ttl if ttl is None else ttl
             )
             self._stats["sets"] += 1
     

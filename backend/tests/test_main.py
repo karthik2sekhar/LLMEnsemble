@@ -15,6 +15,7 @@ from app.schemas import (
     CacheStatus,
 )
 from app.utils.cache import CacheManager, RateLimiter
+from app.utils.redis_cache import RedisCache
 from app.services.llm_service import LLMService
 from app.services.synthesis_service import SynthesisService
 
@@ -130,6 +131,24 @@ class TestCacheManager:
         time.sleep(0.01)
         assert cache.get("key1") is None
     
+    def test_explicit_zero_ttl_is_respected(self):
+        """An explicit ttl=0 must expire immediately, not fall back to the default.
+
+        Regression: `ttl or default_ttl` treated 0 as "not provided", so the
+        entry silently lived for the full default TTL (24h).
+        """
+        cache = CacheManager(default_ttl=86400)
+        cache.set("key1", "value1", ttl=0)
+        import time
+        time.sleep(0.01)
+        assert cache.get("key1") is None
+
+    def test_omitted_ttl_uses_default(self):
+        """When ttl is not passed, the default TTL applies."""
+        cache = CacheManager(default_ttl=86400)
+        cache.set("key1", "value1")
+        assert cache.get("key1") == "value1"
+
     def test_generate_key(self):
         """Test cache key generation."""
         cache = CacheManager()
@@ -156,6 +175,38 @@ class TestCacheManager:
         cache.clear()
         assert cache.get("key1") is None
         assert cache.get("key2") is None
+
+
+@pytest.mark.asyncio
+class TestRedisCacheTTL:
+    """TTL handling for RedisCache (same `ttl or default` regression as CacheManager)."""
+
+    async def test_explicit_zero_ttl_not_stored_in_memory(self):
+        """ttl=0 in the in-memory fallback must not keep the value around."""
+        cache = RedisCache(default_ttl=86400)
+        assert await cache.set("key1", "value1", ttl=0) is True
+        assert await cache.get("key1") is None
+
+    async def test_explicit_zero_ttl_never_calls_setex(self):
+        """With Redis, ttl=0 must not reach SETEX (Redis rejects expiry <= 0)."""
+        cache = RedisCache(default_ttl=86400)
+        cache._use_redis = True
+        cache._redis_client = AsyncMock()
+
+        assert await cache.set("key1", "value1", ttl=0) is True
+        cache._redis_client.setex.assert_not_called()
+        cache._redis_client.delete.assert_awaited_once_with("key1")
+
+    async def test_omitted_ttl_uses_default_with_redis(self):
+        """When ttl is not passed, SETEX receives the default TTL."""
+        cache = RedisCache(default_ttl=86400)
+        cache._use_redis = True
+        cache._redis_client = AsyncMock()
+
+        await cache.set("key1", "value1")
+        args = cache._redis_client.setex.await_args.args
+        assert args[0] == "key1"
+        assert args[1] == 86400
 
 
 class TestRateLimiter:
