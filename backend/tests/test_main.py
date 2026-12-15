@@ -35,13 +35,33 @@ class TestModelConfig:
         assert cost == 0.0
     
     def test_get_available_models(self):
-        """Test getting available models list."""
+        """Every configured model is listed exactly once, with its own pricing.
+
+        Compares against ModelConfig.COSTS rather than a hard-coded count so
+        adding a model doesn't break this test.
+        """
         models = ModelConfig.get_available_models()
-        assert len(models) == 3
         model_ids = [m["id"] for m in models]
-        assert "gpt-4-turbo" in model_ids
-        assert "gpt-4o" in model_ids
-        assert "gpt-4o-mini" in model_ids
+
+        assert sorted(model_ids) == sorted(ModelConfig.COSTS.keys())
+        assert len(model_ids) == len(set(model_ids))
+        # Core ensemble models must stay available
+        for required in ("gpt-4-turbo", "gpt-4o", "gpt-4o-mini"):
+            assert required in model_ids
+
+        for m in models:
+            assert m["cost_per_1k_input"] == ModelConfig.COSTS[m["id"]]["input"]
+            assert m["cost_per_1k_output"] == ModelConfig.COSTS[m["id"]]["output"]
+
+    def test_every_model_has_complete_metadata(self):
+        """A model added to COSTS must also get a description and token limit.
+
+        get_available_models() silently falls back to "" / 128000 when these
+        are missing, so the omission would otherwise go unnoticed.
+        """
+        for model_id in ModelConfig.COSTS:
+            assert ModelConfig.DESCRIPTIONS.get(model_id), f"{model_id} missing description"
+            assert model_id in ModelConfig.TOKEN_LIMITS, f"{model_id} missing token limit"
 
 
 class TestSettings:
