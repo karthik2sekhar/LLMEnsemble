@@ -69,9 +69,7 @@ docker push "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/${ECR_BACKEND}:la
 
 # Frontend
 Write-Host "Building frontend..."
-docker build `
-    --build-arg NEXT_PUBLIC_API_URL=http://llm-backend-service:8000 `
-    -t "${ECR_FRONTEND}:latest" ./frontend
+docker build -t "${ECR_FRONTEND}:latest" ./frontend
 docker tag "${ECR_FRONTEND}:latest" "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/${ECR_FRONTEND}:latest"
 docker push "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/${ECR_FRONTEND}:latest"
 

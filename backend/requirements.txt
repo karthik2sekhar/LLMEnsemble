@@ -4,7 +4,8 @@ uvicorn[standard]==0.27.0
 python-multipart==0.0.6
 
 # OpenAI
-openai>=2.14.0
+# Pinned: 3.x behaves differently from 2.x. Re-run the tests before upgrading.
+openai==3.69.1
 
 # Data validation and settings
 pydantic==2.5.3
