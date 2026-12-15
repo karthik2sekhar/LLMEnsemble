@@ -43,9 +43,9 @@ class TemporalSensitivityLevel(str, Enum):
 
 class SnapshotComplexity(str, Enum):
     """Complexity classification for snapshot generation routing."""
-    SIMPLE = "simple"      # Single model (gpt-4o-mini)
-    MODERATE = "moderate"  # Better model (gpt-4o)
-    COMPLEX = "complex"    # Best model or ensemble (gpt-4-turbo)
+    SIMPLE = "simple"      # Fast-tier model (Settings.model_fast)
+    MODERATE = "moderate"  # Balanced-tier model (Settings.model_balanced)
+    COMPLEX = "complex"    # Powerful-tier model (Settings.model_powerful)
 
 
 @dataclass
@@ -181,11 +181,8 @@ class TimeTravelService:
     """Service for generating time-travel answers showing answer evolution."""
     
     # Model routing configuration based on complexity
-    MODEL_ROUTING = {
-        SnapshotComplexity.SIMPLE: "gpt-4o-mini",
-        SnapshotComplexity.MODERATE: "gpt-4o",
-        SnapshotComplexity.COMPLEX: "gpt-4-turbo",
-    }
+    # Snapshot model per complexity comes from the configured model roles
+    # (Settings.model_fast / model_balanced / model_powerful), not hard-coded IDs.
     
     # Complexity patterns - HIGH indicators for COMPLEX routing
     COMPLEX_PATTERNS = [
@@ -265,14 +262,19 @@ class TimeTravelService:
         CRITICAL: This ensures all snapshots use the same quality model
         based on the original complexity classification.
         """
-        return self.MODEL_ROUTING.get(complexity, "gpt-4o")
+        routing = {
+            SnapshotComplexity.SIMPLE: self.settings.model_fast,
+            SnapshotComplexity.MODERATE: self.settings.model_balanced,
+            SnapshotComplexity.COMPLEX: self.settings.model_powerful,
+        }
+        return routing.get(complexity, self.settings.model_balanced)
     
     def validate_temporal_routing(self, snapshots: List[TimeSnapshot]) -> Tuple[bool, str]:
         """
         Validate that temporal snapshots used appropriate routing.
         
         Checks:
-        1. Not all snapshots from gpt-4o-mini (indicates routing bug)
+        1. Not all snapshots from the fast-tier model (indicates routing bug)
         2. Answers are substantive (not shallow)
         3. Answers show diversity across time periods
         
@@ -284,7 +286,7 @@ class TimeTravelService:
         
         # Check 1: Model diversity check for complex questions
         models_used = set(s.model_used for s in snapshots)
-        all_mini = len(models_used) == 1 and "gpt-4o-mini" in models_used
+        all_mini = len(models_used) == 1 and self.settings.model_fast in models_used
         
         # Check 2: Depth check - answers should be substantive
         shallow_count = 0
@@ -442,7 +444,7 @@ class TimeTravelService:
         date: datetime,
         date_label: str,
         previous_snapshot: Optional[TimeSnapshot] = None,
-        model: str = "gpt-4o",
+        model: Optional[str] = None,  # defaults to the balanced-tier model
         complexity: SnapshotComplexity = SnapshotComplexity.MODERATE
     ) -> TimeSnapshot:
         """
@@ -459,6 +461,7 @@ class TimeTravelService:
         Returns:
             TimeSnapshot with the answer
         """
+        model = model or self.settings.model_balanced
         date_str = date.strftime("%B %d, %Y")
         
         # Enhanced system prompt signaling TEMPORAL SYNTHESIS task
@@ -514,7 +517,7 @@ Provide a thorough, well-structured response with concrete details."""
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                max_tokens=max_tokens,
+                max_completion_tokens=max_tokens,
                 temperature=0.5,
             )
             
@@ -577,7 +580,7 @@ Provide a thorough, well-structured response with concrete details."""
         """Extract key changes between two snapshots."""
         try:
             response = await self.client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=self.settings.model_fast,
                 messages=[
                     {
                         "role": "system",
@@ -596,7 +599,7 @@ CURRENT ({current_label}):
 List 2-3 key changes or differences as bullet points (one line each). If no significant changes, say "No major changes"."""
                     }
                 ],
-                max_tokens=200,
+                max_completion_tokens=200,
                 temperature=0.3,
             )
             
@@ -665,7 +668,7 @@ List 2-3 key changes or differences as bullet points (one line each). If no sign
         
         try:
             response = await self.client.chat.completions.create(
-                model="gpt-4o",
+                model=self.settings.model_balanced,
                 messages=[
                     {
                         "role": "system",
@@ -700,7 +703,7 @@ Timeline of answers:
 Analyze how the answer to this question evolved over time."""
                     }
                 ],
-                max_tokens=600,
+                max_completion_tokens=600,
                 temperature=0.5,
             )
             

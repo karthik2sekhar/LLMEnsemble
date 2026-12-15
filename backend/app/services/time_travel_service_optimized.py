@@ -179,7 +179,7 @@ class OptimizedOpenAIClient:
                 self.client.chat.completions.create(
                     model=model,
                     messages=messages,
-                    max_tokens=max_tokens,
+                    max_completion_tokens=max_tokens,
                     temperature=temperature
                 ),
                 timeout=timeout
@@ -272,11 +272,8 @@ class OptimizedTimeTravelService:
     5. Performance instrumentation
     """
     
-    MODEL_ROUTING = {
-        SnapshotComplexity.SIMPLE: "gpt-4o-mini",
-        SnapshotComplexity.MODERATE: "gpt-4o",
-        SnapshotComplexity.COMPLEX: "gpt-4-turbo",
-    }
+    # Snapshot model per complexity comes from the configured model roles
+    # (Settings.model_fast / model_balanced / model_powerful), not hard-coded IDs.
     
     COMPLEX_PATTERNS = [
         r'\b(best|top|leading|most advanced|state of the art)\b',
@@ -362,7 +359,12 @@ class OptimizedTimeTravelService:
         return (TemporalSensitivityLevel.LOW, "Low temporal sensitivity")
     
     def get_model_for_complexity(self, complexity: SnapshotComplexity) -> str:
-        return self.MODEL_ROUTING.get(complexity, "gpt-4o")
+        routing = {
+            SnapshotComplexity.SIMPLE: self.settings.model_fast,
+            SnapshotComplexity.MODERATE: self.settings.model_balanced,
+            SnapshotComplexity.COMPLEX: self.settings.model_powerful,
+        }
+        return routing.get(complexity, self.settings.model_balanced)
     
     def identify_time_points(
         self,
@@ -396,7 +398,7 @@ class OptimizedTimeTravelService:
         question: str,
         date: datetime,
         date_label: str,
-        model: str = "gpt-4o",
+        model: Optional[str] = None,  # defaults to the balanced-tier model
         complexity: SnapshotComplexity = SnapshotComplexity.MODERATE
     ) -> TimeSnapshot:
         """
@@ -405,6 +407,7 @@ class OptimizedTimeTravelService:
         Key difference from original: No dependency on previous_snapshot
         (key changes extracted in batch later)
         """
+        model = model or self.settings.model_balanced
         metrics = PerformanceMetrics(operation="generate_snapshot", metadata={"date_label": date_label})
         
         date_str = date.strftime("%B %d, %Y")
@@ -580,7 +583,7 @@ If something doesn't exist yet as of {date_str}, clearly state this."""
         
         try:
             response = await self.optimized_client.chat_completion(
-                model="gpt-4o-mini",  # Fast model for extraction
+                model=self.settings.model_fast,  # Fast model for extraction
                 messages=[
                     {
                         "role": "system",
@@ -686,7 +689,7 @@ TRANSITION 2→3:
         
         try:
             response = await self.optimized_client.chat_completion(
-                model="gpt-4o",
+                model=self.settings.model_balanced,
                 messages=[
                     {
                         "role": "system",

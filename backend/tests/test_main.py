@@ -7,7 +7,7 @@ import asyncio
 from datetime import datetime
 from unittest.mock import Mock, patch, AsyncMock
 
-from app.config import Settings, ModelConfig, get_settings
+from app.config import Settings, ModelConfig, get_settings, unique_models
 from app.schemas import (
     EnsembleRequest,
     ModelResponse,
@@ -25,9 +25,9 @@ class TestModelConfig:
     
     def test_get_cost_known_model(self):
         """Test cost calculation for known models."""
-        cost = ModelConfig.get_cost("gpt-4o-mini", input_tokens=1000, output_tokens=500)
-        expected = (1000 * 0.00015 / 1000) + (500 * 0.0006 / 1000)
-        assert cost == expected
+        cost = ModelConfig.get_cost("gpt-6-luna", input_tokens=1000, output_tokens=500)
+        expected = (1000 * 0.0001 / 1000) + (500 * 0.0005 / 1000)
+        assert cost == pytest.approx(expected)
     
     def test_get_cost_unknown_model(self):
         """Test cost calculation for unknown models returns 0."""
@@ -45,8 +45,9 @@ class TestModelConfig:
 
         assert sorted(model_ids) == sorted(ModelConfig.COSTS.keys())
         assert len(model_ids) == len(set(model_ids))
-        # Core ensemble models must stay available
-        for required in ("gpt-4-turbo", "gpt-4o", "gpt-4o-mini"):
+        # Every model the app is configured to use must be offered
+        settings = Settings()
+        for required in (*settings.tiered_ensemble_models, settings.synthesis_model):
             assert required in model_ids
 
         for m in models:
@@ -274,7 +275,7 @@ class TestModelResponse:
     def test_create_success_response(self):
         """Test creating a successful model response."""
         response = ModelResponse(
-            model_name="gpt-4o",
+            model_name="gpt-6-luna",
             response_text="Test response",
             tokens_used=TokenUsage(prompt_tokens=10, completion_tokens=20, total_tokens=30),
             cost_estimate=0.001,
@@ -283,14 +284,14 @@ class TestModelResponse:
             cache_status=CacheStatus.MISS,
             success=True,
         )
-        assert response.model_name == "gpt-4o"
+        assert response.model_name == "gpt-6-luna"
         assert response.success == True
         assert response.error is None
     
     def test_create_error_response(self):
         """Test creating an error model response."""
         response = ModelResponse(
-            model_name="gpt-4o",
+            model_name="gpt-6-luna",
             response_text="",
             tokens_used=TokenUsage(),
             cost_estimate=0.0,
@@ -314,7 +315,7 @@ class TestLLMServiceAsync:
         service = LLMService()
         service.client = None  # Simulate no API key
         
-        response = await service.call_model("gpt-4o", "Test question")
+        response = await service.call_model("gpt-6-luna", "Test question")
         
         assert response.success == False
         assert "not initialized" in response.error.lower()
@@ -333,12 +334,52 @@ class TestLLMServiceAsync:
         service.client = mock_client
         
         responses = await service.call_models_parallel(
-            models=["gpt-4o", "gpt-4o-mini"],
+            models=["gpt-5.6-sol", "gpt-6-luna"],
             question="Test question",
             use_cache=False,
         )
-        
+
         assert len(responses) == 2
+
+    @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-5.6-sol", "gpt-5.2"])
+    async def test_call_model_sends_max_completion_tokens(self, model):
+        """Every model gets max_completion_tokens, never the deprecated max_tokens.
+
+        Regression: only names starting with "gpt-5" got max_completion_tokens,
+        so gpt-6-luna would have been sent max_tokens.
+        """
+        mock_response = Mock()
+        mock_response.choices = [Mock(message=Mock(content="ok"))]
+        mock_response.usage = Mock(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+        service = LLMService()
+        service.client = AsyncMock()
+        service.client.chat.completions.create = AsyncMock(return_value=mock_response)
+
+        await service.call_model(model, "Q", max_tokens=123, use_cache=False)
+
+        kwargs = service.client.chat.completions.create.await_args.kwargs
+        assert kwargs["max_completion_tokens"] == 123
+        assert "max_tokens" not in kwargs
+
+
+class TestUniqueModels:
+    """unique_models() collapses roles that share a model."""
+
+    def test_preserves_order_and_drops_duplicates(self):
+        assert unique_models("a", "b", "a", "c", "b") == ["a", "b", "c"]
+
+    def test_drops_blank_entries(self):
+        assert unique_models("a", "", None, "b") == ["a", "b"]
+
+    def test_default_models_list_deduplicates_env_value(self):
+        with patch.dict("os.environ", {"DEFAULT_MODELS": "m1, m2,m1,,m3"}):
+            assert Settings().default_models_list == ["m1", "m2", "m3"]
+
+    def test_tier_models_overridable_from_env(self):
+        """Swapping a model is a config change: MODEL_* env vars take effect."""
+        env = {"MODEL_FAST": "f", "MODEL_BALANCED": "b", "MODEL_POWERFUL": "p"}
+        with patch.dict("os.environ", env):
+            assert Settings().tiered_ensemble_models == ["p", "b", "f"]
 
 
 # Run tests with: pytest tests/test_main.py -v

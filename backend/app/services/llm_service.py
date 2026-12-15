@@ -84,7 +84,8 @@ class LLMService:
                 
                 logger.info(f"Calling model {model} (attempt {attempt + 1}/{self.settings.max_retries})")
                 
-                # Use max_completion_tokens for gpt-5.x models, max_tokens for others
+                # max_completion_tokens is the current Chat Completions parameter
+                # (max_tokens is deprecated and rejected by newer models)
                 completion_params = {
                     "model": model,
                     "messages": [
@@ -98,13 +99,9 @@ class LLMService:
                         }
                     ],
                     "temperature": temperature,
+                    "max_completion_tokens": max_tokens,
                 }
-                
-                if model.startswith("gpt-5"):
-                    completion_params["max_completion_tokens"] = max_tokens
-                else:
-                    completion_params["max_tokens"] = max_tokens
-                
+
                 response = await asyncio.wait_for(
                     self.client.chat.completions.create(**completion_params),
                     timeout=self.settings.request_timeout

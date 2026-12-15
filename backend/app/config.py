@@ -83,33 +83,59 @@ class TemporalConfig:
         return year > cutoff_year
 
 
+def unique_models(*models: str) -> List[str]:
+    """Return the given model IDs in order, dropping blanks and repeats.
+
+    Several roles can map to the same model (e.g. fast and balanced are both
+    gpt-6-luna), and calling one model twice for the same question would just
+    double the cost without adding a second opinion.
+    """
+    seen = []
+    for model in models:
+        if model and model not in seen:
+            seen.append(model)
+    return seen
+
+
 class ModelConfig:
     """Configuration for individual LLM models."""
     
-    # Model costs per 1K tokens (input/output)
+    # This is the catalog of models the app knows about. Which model plays which
+    # role (fast / balanced / powerful / synthesis) is chosen in Settings, so
+    # swapping models is a config change; a new model only needs entries here.
+    #
+    # Costs per 1K tokens (input/output), OpenAI Standard tier, short context
+    # (<=272K input tokens). Source: developers.openai.com/api/docs/pricing
+    # (checked 2026-12-15).
     COSTS = {
-        "gpt-4-turbo": {"input": 0.01, "output": 0.03},
-        "gpt-4o": {"input": 0.005, "output": 0.015},
-        "gpt-4o-mini": {"input": 0.00015, "output": 0.0006},
-        "gpt-5.2": {"input": 0.02, "output": 0.06},  # Example costs, update as needed
+        "gpt-5.6-sol": {"input": 0.005, "output": 0.03},     # $5 / $30 per 1M
+        "gpt-6-luna": {"input": 0.0001, "output": 0.0005},   # $0.10 / $0.50 per 1M
+        "gpt-5.2": {"input": 0.00175, "output": 0.014},      # $1.75 / $14 per 1M
     }
 
-    # Model token limits
+    # Context window (tokens), from each model's OpenAI docs page
     TOKEN_LIMITS = {
-        "gpt-4-turbo": 128000,
-        "gpt-4o": 128000,
-        "gpt-4o-mini": 128000,
-        "gpt-5.2": 128000,  # Example token limit, update as needed
+        "gpt-5.6-sol": 1050000,
+        "gpt-6-luna": 1050000,
+        "gpt-5.2": 400000,
     }
 
     # Model descriptions for UI tooltips
     DESCRIPTIONS = {
-        "gpt-4-turbo": "Primary reasoning model - excellent for complex analysis and detailed explanations",
-        "gpt-4o": "Multimodal and creative model - great for diverse perspectives and creative solutions",
-        "gpt-4o-mini": "Fast and cost-efficient model - ideal for quick responses and simple queries",
-        "gpt-5.2": "Latest generation model - advanced reasoning, creativity, and efficiency (example description)",
+        "gpt-5.6-sol": "Higher-cost model - OpenAI's listed replacement for GPT-4 Turbo",
+        "gpt-6-luna": "Low-cost model - OpenAI's listed replacement for GPT-4o and GPT-4o mini",
+        "gpt-5.2": "Latest generation model - advanced reasoning, creativity, and efficiency",
     }
-    
+
+    # Rough per-call latency estimates (seconds) used only for the router's
+    # "estimated time" display. Not measured - adjust once real timings exist.
+    LATENCY_ESTIMATES = {
+        "gpt-5.6-sol": 5.0,
+        "gpt-6-luna": 1.5,
+        "gpt-5.2": 4.0,
+    }
+    DEFAULT_LATENCY_ESTIMATE = 3.0
+
     @classmethod
     def get_cost(cls, model: str, input_tokens: int, output_tokens: int) -> float:
         """Calculate the cost for a model call."""
@@ -168,15 +194,24 @@ class Settings(BaseSettings):
     # CORS Configuration
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000", env="CORS_ORIGINS")
     
-    # Default models to use
+    # Model roles. Every service reads models from here instead of hard-coding
+    # IDs, so replacing a model is a config/env change. Defaults follow OpenAI's
+    # listed replacements: gpt-4o-mini and gpt-4o -> gpt-6-luna,
+    # gpt-4-turbo -> gpt-5.6-sol. Two roles may point at the same model; callers
+    # de-duplicate so a model is never called twice for one question.
+    model_fast: str = Field(default="gpt-6-luna", env="MODEL_FAST")            # classifier, simple queries, extraction
+    model_balanced: str = Field(default="gpt-6-luna", env="MODEL_BALANCED")    # moderate queries, narratives
+    model_powerful: str = Field(default="gpt-5.6-sol", env="MODEL_POWERFUL")   # complex queries
+
+    # Models used by the plain /api/ensemble endpoint (comma-separated)
     default_models: str = Field(
-        default="gpt-4-turbo,gpt-4o,gpt-4o-mini,gpt-5.2",
+        default="gpt-5.6-sol,gpt-6-luna,gpt-5.2",
         env="DEFAULT_MODELS"
     )
-    
+
     # Synthesis model
     synthesis_model: str = Field(default="gpt-5.2", env="SYNTHESIS_MODEL")
-    
+
     # Temporal Detection Configuration
     temporal_upgrade_enabled: bool = Field(default=True, env="TEMPORAL_UPGRADE_ENABLED")
     require_search_enabled: bool = Field(default=True, env="REQUIRE_SEARCH_ENABLED")
@@ -214,9 +249,14 @@ class Settings(BaseSettings):
     
     @property
     def default_models_list(self) -> list:
-        """Return default models as a list."""
-        return [model.strip() for model in self.default_models.split(",")]
-    
+        """Return default models as a list (blank entries and duplicates removed)."""
+        return unique_models(*(model.strip() for model in self.default_models.split(",")))
+
+    @property
+    def tiered_ensemble_models(self) -> list:
+        """All distinct role models, strongest first (powerful, balanced, fast)."""
+        return unique_models(self.model_powerful, self.model_balanced, self.model_fast)
+
     def validate_api_key(self) -> bool:
         """Check if OpenAI API key is configured."""
         return bool(self.openai_api_key and self.openai_api_key.strip())

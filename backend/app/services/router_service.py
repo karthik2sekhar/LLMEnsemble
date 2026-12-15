@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, List, Any, Tuple
 from openai import AsyncOpenAI
 
-from ..config import get_settings, ModelConfig, TemporalConfig
+from ..config import get_settings, ModelConfig, TemporalConfig, unique_models
 from ..schemas import (
     QueryClassification, RoutingDecision, CostBreakdown, ExecutionMetrics,
     ComplexityLevel, QueryIntent, QueryDomain, TemporalScope, TemporalDetectionResult,
@@ -37,13 +37,9 @@ _classification_cache: Dict[str, Tuple[QueryClassification, datetime]] = {}
 CLASSIFICATION_CACHE_TTL = timedelta(hours=24)
 
 
-# Cost per 1K tokens (input/output)
-MODEL_COSTS = {
-    "gpt-4o-mini": {"input": 0.00015, "output": 0.0006},
-    "gpt-4o": {"input": 0.0025, "output": 0.0075},
-    "gpt-4-turbo": {"input": 0.01, "output": 0.03},
-    "gpt-5.2": {"input": 0.02, "output": 0.06},
-}
+# Cost per 1K tokens (input/output). Single source of truth lives in ModelConfig;
+# this used to be a separate copy that had drifted (different gpt-4o price).
+MODEL_COSTS = ModelConfig.COSTS
 
 
 def detect_temporal_query(question: str) -> TemporalDetectionResult:
@@ -163,82 +159,74 @@ CRITICAL TEMPORAL RULE: If a query contains temporal keywords (latest, current, 
 - **true**: Query needs real-time data, current events, information after October 2023, or explicitly asks for "latest", "current", "recent", "2024", "2025", "2026", "trending", "breaking news", etc.
 - **false**: Query can be answered with training knowledge alone (pre-October 2023 knowledge).
 
-## RECOMMENDED_MODELS
-Based on classification, recommend which models to use:
-- **gpt-4o-mini**: Fast, cost-efficient. Best for simple factual queries, quick lookups, straightforward tasks.
-- **gpt-4o**: Balanced performance. Good for moderate complexity, creative tasks, multimodal understanding.
-- **gpt-4-turbo**: Complex reasoning, deep analysis, detailed explanations, specialized knowledge.
-
-Note: For temporal queries requiring search, recommend at least 2 models to cross-validate information.
-
 ## EXAMPLES
 
 Query: "What is the capital of France?"
-Classification: {{"complexity": "simple", "intent": "factual", "domain": "general", "requires_search": false, "recommended_models": ["gpt-4o-mini"], "reasoning": "Simple factual lookup with a single definitive answer.", "confidence": 0.98}}
+Classification: {{"complexity": "simple", "intent": "factual", "domain": "general", "requires_search": false, "reasoning": "Simple factual lookup with a single definitive answer.", "confidence": 0.98}}
 
 Query: "Write a haiku about autumn leaves"
-Classification: {{"complexity": "simple", "intent": "creative", "domain": "creative", "requires_search": false, "recommended_models": ["gpt-4o-mini"], "reasoning": "Simple creative task with clear constraints.", "confidence": 0.95}}
+Classification: {{"complexity": "simple", "intent": "creative", "domain": "creative", "requires_search": false, "reasoning": "Simple creative task with clear constraints.", "confidence": 0.95}}
 
 Query: "What are the latest AI breakthroughs in 2026?"
-Classification: {{"complexity": "complex", "intent": "factual", "domain": "research", "requires_search": true, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "TEMPORAL QUERY: Asks about 2026 which is after model knowledge cutoff (Oct 2023). Requires web search for current information. Using all models to synthesize and validate search results.", "confidence": 0.95}}
+Classification: {{"complexity": "complex", "intent": "factual", "domain": "research", "requires_search": true, "reasoning": "TEMPORAL QUERY: Asks about 2026 which is after model knowledge cutoff (Oct 2023). Requires web search for current information. Using all models to synthesize and validate search results.", "confidence": 0.95}}
 
 Query: "What's trending in tech right now?"
-Classification: {{"complexity": "moderate", "intent": "factual", "domain": "technical", "requires_search": true, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "TEMPORAL QUERY: 'trending' and 'right now' indicate need for current data beyond knowledge cutoff. Requires search.", "confidence": 0.92}}
+Classification: {{"complexity": "moderate", "intent": "factual", "domain": "technical", "requires_search": true, "reasoning": "TEMPORAL QUERY: 'trending' and 'right now' indicate need for current data beyond knowledge cutoff. Requires search.", "confidence": 0.92}}
 
 Query: "Explain how photosynthesis works"
-Classification: {{"complexity": "moderate", "intent": "analytical", "domain": "technical", "requires_search": false, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "Requires explanation of a multi-step biological process.", "confidence": 0.92}}
+Classification: {{"complexity": "moderate", "intent": "analytical", "domain": "technical", "requires_search": false, "reasoning": "Requires explanation of a multi-step biological process.", "confidence": 0.92}}
 
 Query: "Compare React vs Vue for a new web project"
-Classification: {{"complexity": "moderate", "intent": "comparative", "domain": "coding", "requires_search": false, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "Comparative analysis requiring knowledge of both frameworks.", "confidence": 0.90}}
+Classification: {{"complexity": "moderate", "intent": "comparative", "domain": "coding", "requires_search": false, "reasoning": "Comparative analysis requiring knowledge of both frameworks.", "confidence": 0.90}}
 
 Query: "How do I make pasta carbonara?"
-Classification: {{"complexity": "simple", "intent": "procedural", "domain": "general", "requires_search": false, "recommended_models": ["gpt-4o-mini"], "reasoning": "Straightforward recipe/procedure request.", "confidence": 0.96}}
+Classification: {{"complexity": "simple", "intent": "procedural", "domain": "general", "requires_search": false, "reasoning": "Straightforward recipe/procedure request.", "confidence": 0.96}}
 
 Query: "Debug this Python code that's throwing a TypeError"
-Classification: {{"complexity": "moderate", "intent": "procedural", "domain": "coding", "requires_search": false, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "Debugging requires analysis but is typically methodical.", "confidence": 0.88}}
+Classification: {{"complexity": "moderate", "intent": "procedural", "domain": "coding", "requires_search": false, "reasoning": "Debugging requires analysis but is typically methodical.", "confidence": 0.88}}
 
 Query: "Design a microservices architecture for an e-commerce platform"
-Classification: {{"complexity": "complex", "intent": "analytical", "domain": "coding", "requires_search": false, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "Complex architectural design requiring deep expertise and multiple considerations.", "confidence": 0.94}}
+Classification: {{"complexity": "complex", "intent": "analytical", "domain": "coding", "requires_search": false, "reasoning": "Complex architectural design requiring deep expertise and multiple considerations.", "confidence": 0.94}}
 
 Query: "What's the weather in New York today?"
-Classification: {{"complexity": "moderate", "intent": "factual", "domain": "general", "requires_search": true, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "TEMPORAL QUERY: 'today' requires real-time weather data. Must use search.", "confidence": 0.97}}
+Classification: {{"complexity": "moderate", "intent": "factual", "domain": "general", "requires_search": true, "reasoning": "TEMPORAL QUERY: 'today' requires real-time weather data. Must use search.", "confidence": 0.97}}
 
 Query: "What are the current stock prices for NVIDIA?"
-Classification: {{"complexity": "moderate", "intent": "factual", "domain": "general", "requires_search": true, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "TEMPORAL QUERY: 'current' stock prices change constantly and require real-time data.", "confidence": 0.96}}
+Classification: {{"complexity": "moderate", "intent": "factual", "domain": "general", "requires_search": true, "reasoning": "TEMPORAL QUERY: 'current' stock prices change constantly and require real-time data.", "confidence": 0.96}}
 
 Query: "Analyze the themes in Shakespeare's Hamlet"
-Classification: {{"complexity": "complex", "intent": "analytical", "domain": "research", "requires_search": false, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "Deep literary analysis requiring nuanced interpretation.", "confidence": 0.91}}
+Classification: {{"complexity": "complex", "intent": "analytical", "domain": "research", "requires_search": false, "reasoning": "Deep literary analysis requiring nuanced interpretation.", "confidence": 0.91}}
 
 Query: "Write a 2000-word short story about a time traveler"
-Classification: {{"complexity": "complex", "intent": "creative", "domain": "creative", "requires_search": false, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "Extended creative writing requiring sustained narrative quality.", "confidence": 0.93}}
+Classification: {{"complexity": "complex", "intent": "creative", "domain": "creative", "requires_search": false, "reasoning": "Extended creative writing requiring sustained narrative quality.", "confidence": 0.93}}
 
 Query: "What is 25 * 4?"
-Classification: {{"complexity": "simple", "intent": "factual", "domain": "general", "requires_search": false, "recommended_models": ["gpt-4o-mini"], "reasoning": "Simple arithmetic calculation.", "confidence": 0.99}}
+Classification: {{"complexity": "simple", "intent": "factual", "domain": "general", "requires_search": false, "reasoning": "Simple arithmetic calculation.", "confidence": 0.99}}
 
 Query: "Explain the ethical implications of AI in healthcare"
-Classification: {{"complexity": "complex", "intent": "analytical", "domain": "research", "requires_search": false, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "Complex topic requiring multi-perspective ethical analysis.", "confidence": 0.92}}
+Classification: {{"complexity": "complex", "intent": "analytical", "domain": "research", "requires_search": false, "reasoning": "Complex topic requiring multi-perspective ethical analysis.", "confidence": 0.92}}
 
 Query: "Convert this JSON to TypeScript interfaces"
-Classification: {{"complexity": "moderate", "intent": "procedural", "domain": "coding", "requires_search": false, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "Structured transformation task with clear input/output.", "confidence": 0.94}}
+Classification: {{"complexity": "moderate", "intent": "procedural", "domain": "coding", "requires_search": false, "reasoning": "Structured transformation task with clear input/output.", "confidence": 0.94}}
 
 Query: "What are the best practices for REST API design?"
-Classification: {{"complexity": "moderate", "intent": "factual", "domain": "coding", "requires_search": false, "recommended_models": ["gpt-4o-mini", "gpt-4o"], "reasoning": "Well-established knowledge but requires comprehensive coverage.", "confidence": 0.91}}
+Classification: {{"complexity": "moderate", "intent": "factual", "domain": "coding", "requires_search": false, "reasoning": "Well-established knowledge but requires comprehensive coverage.", "confidence": 0.91}}
 
 Query: "Help me understand quantum entanglement"
-Classification: {{"complexity": "complex", "intent": "analytical", "domain": "technical", "requires_search": false, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "Complex physics concept requiring detailed explanation.", "confidence": 0.90}}
+Classification: {{"complexity": "complex", "intent": "analytical", "domain": "technical", "requires_search": false, "reasoning": "Complex physics concept requiring detailed explanation.", "confidence": 0.90}}
 
 Query: "Translate 'Hello' to Spanish"
-Classification: {{"complexity": "simple", "intent": "factual", "domain": "general", "requires_search": false, "recommended_models": ["gpt-4o-mini"], "reasoning": "Simple translation of a single word.", "confidence": 0.99}}
+Classification: {{"complexity": "simple", "intent": "factual", "domain": "general", "requires_search": false, "reasoning": "Simple translation of a single word.", "confidence": 0.99}}
 
 Query: "What happened at CES 2025?"
-Classification: {{"complexity": "complex", "intent": "factual", "domain": "technical", "requires_search": true, "recommended_models": ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"], "reasoning": "TEMPORAL QUERY: CES 2025 is after knowledge cutoff (Oct 2023). Requires web search to get accurate information about this future event.", "confidence": 0.95}}
+Classification: {{"complexity": "complex", "intent": "factual", "domain": "technical", "requires_search": true, "reasoning": "TEMPORAL QUERY: CES 2025 is after knowledge cutoff (Oct 2023). Requires web search to get accurate information about this future event.", "confidence": 0.95}}
 
 Now classify this query:
 
 Query: "{question}"
 
 Respond with ONLY a valid JSON object in this exact format:
-{{"complexity": "simple|moderate|complex", "intent": "factual|creative|analytical|procedural|comparative", "domain": "coding|technical|general|creative|research", "requires_search": true|false, "recommended_models": ["model1", "model2"], "reasoning": "explanation", "confidence": 0.0-1.0}}"""
+{{"complexity": "simple|moderate|complex", "intent": "factual|creative|analytical|procedural|comparative", "domain": "coding|technical|general|creative|research", "requires_search": true|false, "reasoning": "explanation", "confidence": 0.0-1.0}}"""
 
 
 class RouterService:
@@ -248,7 +236,7 @@ class RouterService:
         """Initialize the router service."""
         self.settings = get_settings()
         self.client: Optional[AsyncOpenAI] = None
-        self.classifier_model = "gpt-4o-mini"  # Fast and cheap for classification
+        self.classifier_model = self.settings.model_fast  # Fast and cheap for classification
         self._initialize_client()
         
         # Routing statistics
@@ -304,7 +292,7 @@ class RouterService:
         temporal_hint: Optional[TemporalDetectionResult] = None
     ) -> Tuple[QueryClassification, float, TokenUsage]:
         """
-        Classify a query using gpt-4o-mini for speed and cost efficiency.
+        Classify a query using the fast-tier model for speed and cost efficiency.
         Applies temporal overrides if temporal detection provided.
         
         Args:
@@ -343,7 +331,7 @@ class RouterService:
                             "content": prompt
                         }
                     ],
-                    max_tokens=300,
+                    max_completion_tokens=300,
                     temperature=0.1,  # Low temperature for consistent classification
                     response_format={"type": "json_object"}
                 ),
@@ -355,12 +343,15 @@ class RouterService:
             classification_data = json.loads(response_text)
             
             # Build classification object
+            complexity = ComplexityLevel(classification_data.get("complexity", "moderate"))
             classification = QueryClassification(
-                complexity=ComplexityLevel(classification_data.get("complexity", "moderate")),
+                complexity=complexity,
                 intent=QueryIntent(classification_data.get("intent", "factual")),
                 domain=QueryDomain(classification_data.get("domain", "general")),
                 requires_search=classification_data.get("requires_search", False),
-                recommended_models=classification_data.get("recommended_models", ["gpt-4o-mini"]),
+                # Derived from config, not from the classifier, so it always
+                # matches the models routing will actually use
+                recommended_models=self.models_for_complexity(complexity),
                 reasoning=classification_data.get("reasoning", "Default classification"),
                 confidence=classification_data.get("confidence", 0.8),
                 temporal_scope=temporal_hint.temporal_scope if temporal_hint else TemporalScope.EVERGREEN
@@ -374,6 +365,7 @@ class RouterService:
                 # CRITICAL: Temporal queries should NEVER be simple
                 if classification.complexity == ComplexityLevel.SIMPLE:
                     classification.complexity = ComplexityLevel.MODERATE
+                    classification.recommended_models = self.models_for_complexity(ComplexityLevel.MODERATE)
                     logger.info(f"Temporal override: Upgraded complexity from SIMPLE to MODERATE")
                 
                 # Ensure requires_search is true for temporal queries needing current data
@@ -424,11 +416,32 @@ class RouterService:
             intent=QueryIntent.FACTUAL,
             domain=QueryDomain.GENERAL,
             requires_search=False,
-            recommended_models=["gpt-4o-mini", "gpt-4o"],
+            recommended_models=self.models_for_complexity(ComplexityLevel.MODERATE),
             reasoning="Default classification due to classifier failure",
             confidence=0.5
         )
-    
+
+    def models_for_complexity(self, complexity: ComplexityLevel) -> List[str]:
+        """Models to call for a complexity level, taken from the configured roles.
+
+        Roles that point at the same model are collapsed, so e.g. with
+        fast == balanced a moderate query uses one model, not the same one twice.
+        """
+        s = self.settings
+        if complexity == ComplexityLevel.SIMPLE:
+            return unique_models(s.model_fast)
+        if complexity == ComplexityLevel.MODERATE:
+            return unique_models(s.model_fast, s.model_balanced)
+        return s.tiered_ensemble_models  # COMPLEX: powerful, balanced, fast
+
+    def _pick_best_response(self, responses: List[ModelResponse]) -> ModelResponse:
+        """Pick the answer from the strongest tier that responded (powerful > balanced > fast)."""
+        for model in self.settings.tiered_ensemble_models:
+            for response in responses:
+                if response.model_name == model:
+                    return response
+        return responses[0]
+
     def _calculate_cost(self, model: str, token_usage: TokenUsage) -> float:
         """Calculate cost for a model call."""
         if model not in MODEL_COSTS:
@@ -461,28 +474,26 @@ class RouterService:
         
         # Handle manual override
         if override_models:
-            models = override_models
+            models = list(override_models)  # copy: temporal routing may append to it
             use_synthesis = force_synthesis if force_synthesis is not None else len(models) > 1
             synthesis_model = self.settings.synthesis_model if use_synthesis else None
             rationale = f"Manual override: using specified models {models}"
         else:
             # Automatic routing based on complexity
+            models = self.models_for_complexity(classification.complexity)
             if classification.complexity == ComplexityLevel.SIMPLE:
-                models = ["gpt-4o-mini"]
                 use_synthesis = False
                 synthesis_model = None
                 rationale = (f"Simple query ({classification.intent.value}, {classification.domain.value}): "
                            f"Using single fast model for cost efficiency. {classification.reasoning}")
-            
+
             elif classification.complexity == ComplexityLevel.MODERATE:
-                models = ["gpt-4o-mini", "gpt-4o"]
                 use_synthesis = False
                 synthesis_model = None
                 rationale = (f"Moderate query ({classification.intent.value}, {classification.domain.value}): "
-                           f"Using two models for balanced quality. {classification.reasoning}")
-            
+                           f"Using {len(models)} model(s) for balanced quality. {classification.reasoning}")
+
             else:  # COMPLEX
-                models = ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"]
                 use_synthesis = True
                 synthesis_model = self.settings.synthesis_model
                 rationale = (f"Complex query ({classification.intent.value}, {classification.domain.value}): "
@@ -492,8 +503,12 @@ class RouterService:
         if temporal_detection and temporal_detection.is_temporal:
             # Ensure minimum models for temporal queries
             if len(models) < min_models_for_temporal:
-                if "gpt-4o" not in models:
-                    models.append("gpt-4o")
+                # Add the next-strongest distinct models until the minimum is met
+                for candidate in unique_models(self.settings.model_balanced, self.settings.model_powerful):
+                    if len(models) >= min_models_for_temporal:
+                        break
+                    if candidate not in models:
+                        models.append(candidate)
                 rationale += f" [TEMPORAL: Added models to meet minimum {min_models_for_temporal} for temporal queries]"
             
             # Recommend search for temporal queries requiring current data
@@ -511,15 +526,11 @@ class RouterService:
         estimated_cost = self._estimate_cost(models, use_synthesis)
         
         # Estimate time (rough estimates based on typical response times)
-        time_estimates = {
-            "gpt-4o-mini": 1.5,
-            "gpt-4o": 3.0,
-            "gpt-4-turbo": 5.0,
-            "gpt-5.2": 4.0,
-        }
+        time_estimates = ModelConfig.LATENCY_ESTIMATES
+        default_time = ModelConfig.DEFAULT_LATENCY_ESTIMATE
         # Models run in parallel, so time is max of individual times
-        model_time = max(time_estimates.get(m, 3.0) for m in models)
-        synthesis_time = time_estimates.get(synthesis_model, 4.0) if use_synthesis else 0
+        model_time = max(time_estimates.get(m, default_time) for m in models)
+        synthesis_time = time_estimates.get(synthesis_model, default_time) if use_synthesis else 0
         estimated_time = model_time + synthesis_time
         
         return RoutingDecision(
@@ -572,7 +583,7 @@ class RouterService:
         total_cost = sum(model_costs.values()) + synthesis_cost + classification_cost + search_cost
         
         # Calculate what full ensemble would have cost
-        full_ensemble_models = ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"]
+        full_ensemble_models = self.settings.tiered_ensemble_models
         full_ensemble_cost = 0.0
         avg_input, avg_output = 500, 1000
         for model in full_ensemble_models:
@@ -583,7 +594,7 @@ class RouterService:
         # Add synthesis cost for full ensemble
         synth_model = self.settings.synthesis_model
         if synth_model in MODEL_COSTS:
-            synth_input = avg_output * 3 + 500
+            synth_input = avg_output * len(full_ensemble_models) + 500
             synth_output = 800
             costs = MODEL_COSTS[synth_model]
             full_ensemble_cost += (synth_input * costs["input"] / 1000) + (synth_output * costs["output"] / 1000)
@@ -795,14 +806,15 @@ class RouterService:
             
             # Fallback to full ensemble
             try:
+                fallback_models = self.settings.tiered_ensemble_models
                 model_responses = await llm_service.call_models_parallel(
-                    models=["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"],
+                    models=fallback_models,
                     question=question,
                     max_tokens=max_tokens,
                     temperature=temperature,
                     use_cache=True
                 )
-                routing_decision.models_to_use = ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"]
+                routing_decision.models_to_use = fallback_models
                 routing_decision.use_synthesis = True
                 routing_decision.routing_rationale = "Fallback to full ensemble due to routing failure"
                 
@@ -840,15 +852,8 @@ class RouterService:
         if synthesis_result:
             final_answer = synthesis_result.synthesized_answer
         elif successful_responses:
-            # Use the best response (prefer in order: gpt-4-turbo, gpt-4o, gpt-4o-mini)
-            priority_order = ["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"]
-            best_response = successful_responses[0]
-            for model in priority_order:
-                for response in successful_responses:
-                    if response.model_name == model:
-                        best_response = response
-                        break
-            final_answer = best_response.response_text
+            # Use the answer from the strongest tier that succeeded
+            final_answer = self._pick_best_response(successful_responses).response_text
         else:
             final_answer = "Unable to generate a response. Please try again."
         

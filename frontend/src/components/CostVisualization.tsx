@@ -71,9 +71,8 @@ export const CostVisualization: React.FC<CostVisualizationProps> = ({
           {modelCosts.map(([model, cost]) => {
             const percentage = totalModelCost > 0 ? (cost / totalModelCost) * 100 : 0;
             const colors: Record<string, string> = {
-              'gpt-4o-mini': 'bg-green-500',
-              'gpt-4o': 'bg-blue-500',
-              'gpt-4-turbo': 'bg-purple-500',
+              'gpt-6-luna': 'bg-green-500',
+              'gpt-5.6-sol': 'bg-purple-500',
               'gpt-5.2': 'bg-pink-500',
             };
             return (

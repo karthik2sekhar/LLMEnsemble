@@ -79,7 +79,7 @@ class SynthesisRequest(BaseModel):
     """Request schema for synthesis endpoint."""
     question: str = Field(..., min_length=1, max_length=5000)
     model_responses: List[ModelResponse]
-    synthesis_model: Optional[str] = Field(default="gpt-4o")
+    synthesis_model: Optional[str] = Field(default=None)  # None -> Settings.synthesis_model
     max_tokens: Optional[int] = Field(default=1500, ge=100, le=3000)
 
 

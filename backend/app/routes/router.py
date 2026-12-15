@@ -51,7 +51,7 @@ router = APIRouter(prefix="/api", tags=["router"])
     
     **Flow:**
     1. Temporal detection analyzes query for time-sensitive content
-    2. Query is classified using gpt-4o-mini (fast/cheap)
+    2. Query is classified using the fast-tier model (MODEL_FAST)
     3. Temporal overrides applied (temporal queries never classified as "simple")
     4. For temporal queries needing current data, web search is performed
     5. Based on classification, optimal models are selected (minimum 2 for temporal)
@@ -60,9 +60,10 @@ router = APIRouter(prefix="/api", tags=["router"])
     8. Full metadata returned including temporal info, search results, costs
     
     **Complexity Routing:**
-    - Simple: gpt-4o-mini only (fastest, cheapest) - NOT for temporal queries
-    - Moderate: gpt-4o-mini + gpt-4o (balanced) - minimum for temporal
-    - Complex: All models + synthesis (highest quality)
+    - Simple: fast-tier model only (fastest, cheapest) - NOT for temporal queries
+    - Moderate: fast + balanced tier models (distinct models only) - temporal queries get at least 2
+    - Complex: powerful + balanced + fast tier models + synthesis (highest quality)
+    Tier models are set via MODEL_FAST / MODEL_BALANCED / MODEL_POWERFUL.
     
     **Temporal Handling:**
     - Queries with "latest", "current", "2024+", etc. trigger temporal detection

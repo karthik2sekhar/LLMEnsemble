@@ -170,7 +170,8 @@ Provide your synthesized answer:"""
             
             logger.info(f"Synthesizing {len(successful_responses)} responses using {synthesis_model}")
             
-            # Use max_completion_tokens for gpt-5.x models, max_tokens for others
+            # max_completion_tokens is the current Chat Completions parameter
+            # (max_tokens is deprecated and rejected by newer models)
             completion_params = {
                 "model": synthesis_model,
                 "messages": [
@@ -188,13 +189,9 @@ Provide your synthesized answer:"""
                     }
                 ],
                 "temperature": 0.5,  # Lower temperature for more focused synthesis
+                "max_completion_tokens": max_tokens,
             }
-            
-            if synthesis_model.startswith("gpt-5"):
-                completion_params["max_completion_tokens"] = max_tokens
-            else:
-                completion_params["max_tokens"] = max_tokens
-            
+
             response = await asyncio.wait_for(
                 self.client.chat.completions.create(**completion_params),
                 timeout=self.settings.request_timeout

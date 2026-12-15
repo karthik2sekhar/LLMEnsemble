@@ -106,11 +106,11 @@ class StreamingTimeTravelService:
         matches = [p for p in self.COMPLEXITY_PATTERNS if p in question_lower]
         
         if len(matches) >= 3:
-            return "complex", "gpt-4o"
+            return "complex", self.settings.model_balanced
         elif len(matches) >= 1 or len(question.split()) > 10:
-            return "moderate", "gpt-4o"
+            return "moderate", self.settings.model_balanced
         else:
-            return "moderate", "gpt-4o"  # Default to moderate for temporal
+            return "moderate", self.settings.model_balanced  # Default to moderate for temporal
     
     def get_time_points(self, question: str) -> List[Tuple[datetime, str]]:
         """Get time points for snapshots."""
@@ -163,7 +163,7 @@ Answer as if today is {date_str}. Include specific details from this time period
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_prompt}
                         ],
-                        max_tokens=max_tokens,
+                        max_completion_tokens=max_tokens,
                         temperature=0.5
                     ),
                     timeout=45.0
@@ -223,7 +223,7 @@ Answer as if today is {date_str}. Include specific details from this time period
         
         try:
             response = await self.client.chat.completions.create(
-                model="gpt-4o",
+                model=self.settings.model_balanced,
                 messages=[
                     {
                         "role": "system",
@@ -240,7 +240,7 @@ Format as JSON with keys: narrative, insights, velocity, outlook"""
                         "content": f"Question: {question}\n\nAnswers over time:\n{snapshot_summaries}"
                     }
                 ],
-                max_tokens=800,
+                max_completion_tokens=800,
                 temperature=0.5
             )
             
@@ -449,7 +449,7 @@ Format as JSON with keys: narrative, insights, velocity, outlook"""
             "step": "narrative",
             "ms": narrative_result["duration_ms"],
             "provider": "openai",
-            "model": "gpt-4o"
+            "model": self.settings.model_balanced
         })
         
         yield StreamEvent(

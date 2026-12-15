@@ -7,12 +7,30 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
 
+import re
+from pathlib import Path
+
+from app.config import Settings, ModelConfig
 from app.services.router_service import RouterService, router_service, detect_temporal_query
 from app.schemas import (
     QueryClassification, RoutingDecision, CostBreakdown,
     ComplexityLevel, QueryIntent, QueryDomain,
-    ModelResponse, TokenUsage, CacheStatus, TemporalScope
+    ModelResponse, TokenUsage, CacheStatus, TemporalScope,
+    TemporalDetectionResult,
 )
+
+
+def _response(model_name: str) -> ModelResponse:
+    return ModelResponse(
+        model_name=model_name,
+        response_text=f"answer from {model_name}",
+        tokens_used=TokenUsage(),
+        cost_estimate=0.0,
+        response_time_seconds=1.0,
+        timestamp=datetime.utcnow(),
+        cache_status=CacheStatus.MISS,
+        success=True,
+    )
 
 
 class TestTemporalDetection:
@@ -77,7 +95,7 @@ class TestQueryClassification:
         assert classification.intent == QueryIntent.FACTUAL
         assert classification.domain == QueryDomain.GENERAL
         assert classification.confidence == 0.5
-        assert "gpt-4o-mini" in classification.recommended_models
+        assert classification.recommended_models == router.models_for_complexity(ComplexityLevel.MODERATE)
     
     def test_cache_key_generation(self, router):
         """Test cache key generation is consistent."""
@@ -97,109 +115,182 @@ class TestQueryClassification:
         assert key1 != key2
 
 
+def _classification(complexity: ComplexityLevel) -> QueryClassification:
+    """Build a classification; recommended_models is informational only."""
+    return QueryClassification(
+        complexity=complexity,
+        intent=QueryIntent.FACTUAL,
+        domain=QueryDomain.GENERAL,
+        requires_search=False,
+        recommended_models=[],
+        reasoning="test",
+        confidence=0.9,
+    )
+
+
+def _temporal_hint() -> TemporalDetectionResult:
+    return TemporalDetectionResult(
+        is_temporal=True,
+        temporal_scope=TemporalScope.CURRENT,
+        requires_current_data=False,
+    )
+
+
 class TestRoutingDecision:
-    """Test routing decision logic."""
-    
+    """Routing logic, using three distinct placeholder tier models.
+
+    Placeholder IDs keep these tests about routing behaviour rather than about
+    whichever real models happen to be configured today.
+    """
+
     @pytest.fixture
     def router(self):
-        """Create a router service instance."""
-        return RouterService()
-    
-    def test_simple_routing(self, router):
-        """Test simple queries route to single model."""
-        classification = QueryClassification(
-            complexity=ComplexityLevel.SIMPLE,
-            intent=QueryIntent.FACTUAL,
-            domain=QueryDomain.GENERAL,
-            requires_search=False,
-            recommended_models=["gpt-4o-mini"],
-            reasoning="Simple factual question",
-            confidence=0.95
+        """Router with three distinct tier models."""
+        router = RouterService()
+        router.settings = Settings(
+            model_fast="fast-model",
+            model_balanced="balanced-model",
+            model_powerful="powerful-model",
+            synthesis_model="synth-model",
         )
-        
-        decision = router.determine_execution_path(classification)
-        
-        assert decision.models_to_use == ["gpt-4o-mini"]
+        return router
+
+    def test_simple_routing(self, router):
+        """Simple queries use only the fast-tier model, no synthesis."""
+        decision = router.determine_execution_path(_classification(ComplexityLevel.SIMPLE))
+
+        assert decision.models_to_use == ["fast-model"]
         assert decision.use_synthesis == False
         assert decision.synthesis_model is None
-    
+
     def test_moderate_routing(self, router):
-        """Test moderate queries route to two models."""
-        classification = QueryClassification(
-            complexity=ComplexityLevel.MODERATE,
-            intent=QueryIntent.ANALYTICAL,
-            domain=QueryDomain.TECHNICAL,
-            requires_search=False,
-            recommended_models=["gpt-4o-mini", "gpt-4o"],
-            reasoning="Moderate analytical question",
-            confidence=0.90
-        )
-        
-        decision = router.determine_execution_path(classification)
-        
-        assert "gpt-4o-mini" in decision.models_to_use
-        assert "gpt-4o" in decision.models_to_use
+        """Moderate queries use fast + balanced tiers, no synthesis."""
+        decision = router.determine_execution_path(_classification(ComplexityLevel.MODERATE))
+
+        assert decision.models_to_use == ["fast-model", "balanced-model"]
         assert decision.use_synthesis == False
-    
+
     def test_complex_routing(self, router):
-        """Test complex queries route to all models with synthesis."""
-        classification = QueryClassification(
-            complexity=ComplexityLevel.COMPLEX,
-            intent=QueryIntent.ANALYTICAL,
-            domain=QueryDomain.RESEARCH,
-            requires_search=False,
-            recommended_models=["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"],
-            reasoning="Complex research question",
-            confidence=0.92
-        )
-        
-        decision = router.determine_execution_path(classification)
-        
-        assert len(decision.models_to_use) == 3
+        """Complex queries use every tier, strongest first, with synthesis."""
+        decision = router.determine_execution_path(_classification(ComplexityLevel.COMPLEX))
+
+        assert decision.models_to_use == ["powerful-model", "balanced-model", "fast-model"]
         assert decision.use_synthesis == True
-        assert decision.synthesis_model is not None
-    
+        assert decision.synthesis_model == "synth-model"
+
     def test_override_models(self, router):
         """Test model override functionality."""
-        classification = QueryClassification(
-            complexity=ComplexityLevel.SIMPLE,
-            intent=QueryIntent.FACTUAL,
-            domain=QueryDomain.GENERAL,
-            requires_search=False,
-            recommended_models=["gpt-4o-mini"],
-            reasoning="Simple question",
-            confidence=0.95
-        )
-        
-        # Override with specific models
         decision = router.determine_execution_path(
-            classification,
-            override_models=["gpt-4-turbo", "gpt-4o"]
+            _classification(ComplexityLevel.SIMPLE),
+            override_models=["model-a", "model-b"]
         )
-        
-        assert decision.models_to_use == ["gpt-4-turbo", "gpt-4o"]
+
+        assert decision.models_to_use == ["model-a", "model-b"]
         assert "override" in decision.routing_rationale.lower()
-    
+
+    def test_override_list_not_mutated_by_temporal_routing(self, router):
+        """Temporal routing must not append to the caller's override list."""
+        override = ["model-a"]
+        decision = router.determine_execution_path(
+            _classification(ComplexityLevel.SIMPLE),
+            override_models=override,
+            temporal_detection=_temporal_hint(),
+        )
+
+        assert override == ["model-a"]
+        assert len(decision.models_to_use) >= 2
+
     def test_force_synthesis(self, router):
         """Test force synthesis functionality."""
-        classification = QueryClassification(
-            complexity=ComplexityLevel.SIMPLE,
-            intent=QueryIntent.FACTUAL,
-            domain=QueryDomain.GENERAL,
-            requires_search=False,
-            recommended_models=["gpt-4o-mini"],
-            reasoning="Simple question",
-            confidence=0.95
-        )
-        
-        # Force synthesis even for simple query
         decision = router.determine_execution_path(
-            classification,
-            override_models=["gpt-4o-mini", "gpt-4o"],
+            _classification(ComplexityLevel.SIMPLE),
+            override_models=["model-a", "model-b"],
             force_synthesis=True
         )
-        
+
         assert decision.use_synthesis == True
+
+    def test_pick_best_response_prefers_strongest_tier(self, router):
+        """The strongest tier's answer wins regardless of response order.
+
+        Regression: the old loop only broke out of the inner loop, so the
+        *lowest*-priority model that responded was chosen.
+        """
+        responses = [
+            _response("fast-model"),
+            _response("powerful-model"),
+            _response("balanced-model"),
+        ]
+        assert router._pick_best_response(responses).model_name == "powerful-model"
+
+    def test_pick_best_response_falls_back_to_first(self, router):
+        """If no tier model responded (e.g. manual override), use the first response."""
+        responses = [_response("model-a"), _response("model-b")]
+        assert router._pick_best_response(responses).model_name == "model-a"
+
+
+class TestRoutingWithSharedTierModel:
+    """Roles that share a model (today fast == balanced == gpt-6-luna)."""
+
+    @pytest.fixture
+    def router(self):
+        router = RouterService()
+        router.settings = Settings(
+            model_fast="shared-model",
+            model_balanced="shared-model",
+            model_powerful="powerful-model",
+        )
+        return router
+
+    def test_moderate_does_not_call_same_model_twice(self, router):
+        decision = router.determine_execution_path(_classification(ComplexityLevel.MODERATE))
+        assert decision.models_to_use == ["shared-model"]
+
+    def test_complex_deduplicates_models(self, router):
+        decision = router.determine_execution_path(_classification(ComplexityLevel.COMPLEX))
+        assert decision.models_to_use == ["powerful-model", "shared-model"]
+
+    def test_temporal_query_still_gets_two_distinct_models(self, router):
+        """Temporal queries need >= 2 models; with fast == balanced the router
+        must reach for the powerful tier instead of adding a duplicate."""
+        decision = router.determine_execution_path(
+            _classification(ComplexityLevel.MODERATE),
+            temporal_detection=_temporal_hint(),
+        )
+        assert decision.models_to_use == ["shared-model", "powerful-model"]
+
+
+class TestConfiguredModels:
+    """Every model the app is configured to call must be known to ModelConfig,
+    otherwise its cost silently reports as $0 and it is missing from /api/models."""
+
+    def test_all_configured_models_have_pricing(self):
+        s = Settings()
+        configured = {
+            s.model_fast, s.model_balanced, s.model_powerful, s.synthesis_model,
+            *s.default_models_list,
+        }
+        unknown = configured - set(ModelConfig.COSTS)
+        assert not unknown, f"Configured models missing from ModelConfig.COSTS: {unknown}"
+
+    def test_no_hard_coded_model_ids_outside_config(self):
+        """Model IDs belong in config.py so a model swap is a config change.
+
+        Flags quoted IDs like "gpt-4o" in app code (comments and prose such as
+        "GPT-4 Turbo" in time-travel labels are fine).
+        """
+        app_dir = Path(__file__).resolve().parent.parent / "app"
+        pattern = re.compile(r"""["'](gpt-|o\d-|chatgpt-)[\w.-]*["']""")
+        offenders = []
+        for path in app_dir.rglob("*.py"):
+            if path.name == "config.py":
+                continue
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                if pattern.search(line):
+                    offenders.append(f"{path.relative_to(app_dir)}:{lineno}: {line.strip()}")
+        assert not offenders, "Hard-coded model IDs:\n" + "\n".join(offenders)
 
 
 class TestCostCalculation:
@@ -218,11 +309,11 @@ class TestCostCalculation:
             total_tokens=1500
         )
         
-        cost = router._calculate_cost("gpt-4o-mini", token_usage)
-        
-        # gpt-4o-mini: $0.00015 input, $0.0006 output per 1K tokens
-        expected_cost = (1000 * 0.00015 / 1000) + (500 * 0.0006 / 1000)
-        assert abs(cost - expected_cost) < 0.0001
+        cost = router._calculate_cost("gpt-6-luna", token_usage)
+
+        # gpt-6-luna: $0.0001 input, $0.0005 output per 1K tokens
+        expected_cost = (1000 * 0.0001 / 1000) + (500 * 0.0005 / 1000)
+        assert abs(cost - expected_cost) < 1e-9
     
     def test_cost_calculation_unknown_model(self, router):
         """Test cost calculation for unknown model returns 0."""
@@ -239,7 +330,7 @@ class TestCostCalculation:
         """Test cost breakdown calculation."""
         model_responses = [
             ModelResponse(
-                model_name="gpt-4o-mini",
+                model_name="gpt-6-luna",
                 response_text="Test response",
                 tokens_used=TokenUsage(prompt_tokens=500, completion_tokens=500, total_tokens=1000),
                 cost_estimate=0.001,
@@ -249,7 +340,7 @@ class TestCostCalculation:
                 success=True
             ),
             ModelResponse(
-                model_name="gpt-4o",
+                model_name="gpt-5.6-sol",
                 response_text="Test response",
                 tokens_used=TokenUsage(prompt_tokens=500, completion_tokens=500, total_tokens=1000),
                 cost_estimate=0.01,
@@ -270,8 +361,8 @@ class TestCostCalculation:
         assert breakdown.full_ensemble_cost > 0
         assert breakdown.savings >= 0
         assert breakdown.savings_percentage >= 0
-        assert "gpt-4o-mini" in breakdown.model_costs
-        assert "gpt-4o" in breakdown.model_costs
+        assert "gpt-6-luna" in breakdown.model_costs
+        assert "gpt-5.6-sol" in breakdown.model_costs
 
 
 class TestRoutingStats:

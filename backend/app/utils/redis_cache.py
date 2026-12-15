@@ -22,6 +22,8 @@ from typing import Optional, Dict, Any, TypeVar, Generic
 from dataclasses import dataclass, asdict
 import logging
 
+from ..config import get_settings
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
@@ -398,7 +400,7 @@ class CacheWarmer:
         Run this during off-peak hours or at startup.
         """
         questions = questions or self.COMMON_QUESTIONS
-        models = models or ["gpt-4o-mini", "gpt-4o"]
+        models = models or get_settings().default_models_list
         
         if not self.llm_service:
             logger.warning("No LLM service configured for cache warming")
