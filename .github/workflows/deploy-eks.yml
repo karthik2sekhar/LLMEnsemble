@@ -65,13 +65,9 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}
         run: |
           cd frontend
-          # Build with the ALB URL (will be updated after first deployment)
-          docker build \
-            --build-arg NEXT_PUBLIC_API_URL=http://llm-backend-service:8000 \
-            -t $ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:$IMAGE_TAG .
-          docker build \
-            --build-arg NEXT_PUBLIC_API_URL=http://llm-backend-service:8000 \
-            -t $ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:latest .
+          # No API URL build arg: browser code must use relative /api paths
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:$IMAGE_TAG .
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:latest .
           docker push $ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:latest
           echo "image=$ECR_REGISTRY/$ECR_REPOSITORY_FRONTEND:$IMAGE_TAG" >> $GITHUB_OUTPUT
@@ -119,7 +115,10 @@ jobs:
 
       - name: Apply ConfigMap
         run: |
-          kubectl apply -f k8s/secrets.yaml --namespace=$NAMESPACE || true
+          set -o pipefail
+          # Only the ConfigMap: the Secret in that file would overwrite the real keys
+          yq 'select(.kind == "ConfigMap")' k8s/secrets.yaml \
+            | kubectl apply --namespace="$NAMESPACE" -f -
 
       - name: Update deployment images and apply
         env:
