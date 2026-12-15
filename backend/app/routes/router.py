@@ -14,6 +14,7 @@ from ..schemas import (
 from ..services.router_service import router_service
 from ..services.search_service import search_service
 from ..services.time_travel_service import time_travel_service
+from ..utils.completions import AllModelsFailedError
 from ..utils.logging import get_logger
 from ..utils.monitoring import track_latency, trace_operation, metrics_collector
 
@@ -105,6 +106,12 @@ async def route_and_answer(request: RouteAndAnswerRequest) -> RouteAndAnswerResp
         
         return response
         
+    except AllModelsFailedError as e:
+        logger.error(f"No model produced an answer: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e)
+        )
     except ValueError as e:
         logger.error(f"Validation error in route-and-answer: {e}")
         raise HTTPException(
@@ -295,6 +302,12 @@ async def time_travel_answer(request: TimeTravelRequest) -> TimeTravelResponse:
         
         return response
         
+    except AllModelsFailedError as e:
+        logger.error(f"No model produced an answer: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e)
+        )
     except ValueError as e:
         logger.error(f"Validation error in time-travel: {e}")
         raise HTTPException(

@@ -13,6 +13,7 @@ from openai import AsyncOpenAI
 from ..config import get_settings, ModelConfig
 from ..schemas import ModelResponse, TokenUsage, CacheStatus
 from ..utils.cache import cache_manager
+from ..utils.completions import EmptyCompletionError, extract_text
 from ..utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -100,6 +101,7 @@ class LLMService:
                     ],
                     "temperature": temperature,
                     "max_completion_tokens": max_tokens,
+                    **ModelConfig.request_options(model),
                 }
 
                 response = await asyncio.wait_for(
@@ -108,7 +110,7 @@ class LLMService:
                 )
                 
                 # Extract response data
-                response_text = response.choices[0].message.content or ""
+                response_text = extract_text(response, model)
                 usage = response.usage
                 
                 token_usage = TokenUsage(
@@ -143,6 +145,12 @@ class LLMService:
                 logger.info(f"Model {model} responded in {response_time:.2f}s with {token_usage.total_tokens} tokens")
                 return model_response
                 
+            except EmptyCompletionError as e:
+                # Not retried: the same request would be billed again for the same result
+                last_error = str(e)
+                logger.error(last_error)
+                break
+
             except asyncio.TimeoutError:
                 last_error = f"Request timed out after {self.settings.request_timeout} seconds"
                 logger.warning(f"Model {model} timeout on attempt {attempt + 1}")

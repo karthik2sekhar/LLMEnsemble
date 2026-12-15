@@ -315,7 +315,7 @@ export const StreamingTimeTravelTimeline: React.FC<StreamingTimeTravelTimelinePr
           <ProgressBar progress={progress} isStreaming={isStreaming} />
           <div className="flex items-center justify-between mt-1 text-xs text-gray-500">
             <span>
-              {isStreaming ? 'Streaming results...' : result.isComplete ? 'Complete' : 'Ready'}
+              {isStreaming ? 'Streaming results...' : result.error ? 'Failed' : result.isComplete ? 'Complete' : 'Ready'}
             </span>
             <span>{progress}%</span>
           </div>

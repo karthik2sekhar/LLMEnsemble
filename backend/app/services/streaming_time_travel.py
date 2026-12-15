@@ -24,6 +24,7 @@ from openai import AsyncOpenAI
 import httpx
 
 from ..config import get_settings, ModelConfig
+from ..utils.completions import extract_text
 from ..utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -164,7 +165,8 @@ Answer as if today is {date_str}. Include specific details from this time period
                             {"role": "user", "content": user_prompt}
                         ],
                         max_completion_tokens=max_tokens,
-                        temperature=0.5
+                        temperature=0.5,
+                        **ModelConfig.request_options(model)
                     ),
                     timeout=45.0
                 )
@@ -172,7 +174,7 @@ Answer as if today is {date_str}. Include specific details from this time period
             end_time = time.time()
             duration_ms = (end_time - start_time) * 1000
             
-            answer = response.choices[0].message.content.strip()
+            answer = extract_text(response, model)
             tokens = response.usage.total_tokens if response.usage else 0
             cost = ModelConfig.get_cost(
                 model,
@@ -241,13 +243,14 @@ Format as JSON with keys: narrative, insights, velocity, outlook"""
                     }
                 ],
                 max_completion_tokens=800,
-                temperature=0.5
+                temperature=0.5,
+                **ModelConfig.request_options(self.settings.model_balanced)
             )
             
             end_time = time.time()
             duration_ms = (end_time - start_time) * 1000
             
-            content = response.choices[0].message.content.strip()
+            content = extract_text(response, self.settings.model_balanced)
             
             # Try to parse as JSON, fallback to raw text
             try:
@@ -436,6 +439,19 @@ Format as JSON with keys: narrative, insights, velocity, outlook"""
         # Sort snapshots by date for narrative
         all_snapshots.sort(key=lambda x: x["date"])
         
+        # Nothing to summarize: report the failure and skip the narrative call
+        if not any(s["success"] for s in all_snapshots):
+            message = "All model calls failed. Please try again later."
+            yield StreamEvent(
+                type=StreamEventType.ERROR,
+                data={"error": message, "recoverable": False}
+            )
+            yield StreamEvent(
+                type=StreamEventType.COMPLETE,
+                data={"success": False, "error": message, "snapshots": all_snapshots}
+            )
+            return
+
         # Send heartbeat before narrative (can take a while)
         yield StreamEvent(
             type=StreamEventType.HEARTBEAT,

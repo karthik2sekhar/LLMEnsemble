@@ -22,6 +22,7 @@ from ..schemas import (
     ModelResponse, SynthesisResult, TokenUsage, CacheStatus,
     RouteAndAnswerResponse
 )
+from ..utils.completions import AllModelsFailedError, extract_text
 from ..utils.logging import get_logger
 from ..utils.cache import cache_manager
 from .llm_service import llm_service
@@ -333,13 +334,14 @@ class RouterService:
                     ],
                     max_completion_tokens=300,
                     temperature=0.1,  # Low temperature for consistent classification
-                    response_format={"type": "json_object"}
+                    response_format={"type": "json_object"},
+                    **ModelConfig.request_options(self.classifier_model)
                 ),
                 timeout=10  # Fast timeout for classifier
             )
             
             # Parse response
-            response_text = response.choices[0].message.content or "{}"
+            response_text = extract_text(response, self.classifier_model)
             classification_data = json.loads(response_text)
             
             # Build classification object
@@ -831,6 +833,8 @@ class RouterService:
         synthesis_time = 0.0
         
         successful_responses = [r for r in model_responses if r.success]
+        if not successful_responses:
+            raise AllModelsFailedError("All model calls failed. Please try again later.")
         
         if routing_decision.use_synthesis and len(successful_responses) > 1:
             synthesis_start = time.time()
@@ -851,11 +855,9 @@ class RouterService:
         # Determine final answer
         if synthesis_result:
             final_answer = synthesis_result.synthesized_answer
-        elif successful_responses:
+        else:
             # Use the answer from the strongest tier that succeeded
             final_answer = self._pick_best_response(successful_responses).response_text
-        else:
-            final_answer = "Unable to generate a response. Please try again."
         
         # Calculate cost breakdown
         cost_breakdown = self.calculate_cost_breakdown(

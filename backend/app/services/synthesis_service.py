@@ -12,6 +12,7 @@ from openai import AsyncOpenAI
 
 from ..config import get_settings, ModelConfig
 from ..schemas import ModelResponse, SynthesisResult, TokenUsage
+from ..utils.completions import extract_text
 from ..utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -190,6 +191,7 @@ Provide your synthesized answer:"""
                 ],
                 "temperature": 0.5,  # Lower temperature for more focused synthesis
                 "max_completion_tokens": max_tokens,
+                **ModelConfig.request_options(synthesis_model),
             }
 
             response = await asyncio.wait_for(
@@ -198,7 +200,7 @@ Provide your synthesized answer:"""
             )
             
             # Extract response data
-            synthesis_text = response.choices[0].message.content or ""
+            synthesis_text = extract_text(response, synthesis_model)
             usage = response.usage
             
             token_usage = TokenUsage(
@@ -232,36 +234,35 @@ Provide your synthesized answer:"""
             
         except asyncio.TimeoutError:
             logger.error(f"Synthesis timed out after {self.settings.request_timeout}s")
-            return SynthesisResult(
-                synthesized_answer="Synthesis failed: Request timed out. Please try again.",
-                synthesis_model=synthesis_model,
-                tokens_used=TokenUsage(),
-                cost_estimate=0.0,
-                response_time_seconds=time.time() - start_time,
-                timestamp=timestamp,
-            )
-            
         except openai.APIError as e:
             logger.error(f"Synthesis API error: {e}")
-            return SynthesisResult(
-                synthesized_answer=f"Synthesis failed: API error - {str(e)}",
-                synthesis_model=synthesis_model,
-                tokens_used=TokenUsage(),
-                cost_estimate=0.0,
-                response_time_seconds=time.time() - start_time,
-                timestamp=timestamp,
-            )
-            
         except Exception as e:
             logger.error(f"Synthesis unexpected error: {e}")
-            return SynthesisResult(
-                synthesized_answer=f"Synthesis failed: {str(e)}",
-                synthesis_model=synthesis_model,
-                tokens_used=TokenUsage(),
-                cost_estimate=0.0,
-                response_time_seconds=time.time() - start_time,
-                timestamp=timestamp,
-            )
+
+        return self._fallback_result(successful_responses, start_time, timestamp)
+
+    def _fallback_result(
+        self,
+        responses: List[ModelResponse],
+        start_time: float,
+        timestamp: datetime,
+    ) -> SynthesisResult:
+        """Show the strongest model's answer, labeled, when synthesis fails."""
+        by_model = {r.model_name: r for r in responses}
+        preferred = [by_model[m] for m in self.settings.tiered_ensemble_models if m in by_model]
+        best = (preferred or responses)[0]
+        return SynthesisResult(
+            synthesized_answer=(
+                f"*Note: Synthesis was unavailable, so this is the answer from {best.model_name}.*\n\n"
+                f"{best.response_text}"
+            ),
+            synthesis_model=best.model_name,
+            # The answer's own tokens and cost are already counted in model_responses
+            tokens_used=TokenUsage(),
+            cost_estimate=0.0,
+            response_time_seconds=time.time() - start_time,
+            timestamp=timestamp,
+        )
 
 
 # Global synthesis service instance

@@ -127,6 +127,20 @@ class ModelConfig:
         "gpt-5.2": "Latest generation model - advanced reasoning, creativity, and efficiency",
     }
 
+    # reasoning_effort sent with every request, per model. Measured on the live
+    # API on 2026-12-15:
+    #   - gpt-6-luna and gpt-5.6-sol reject a non-default temperature (HTTP 400)
+    #     unless the effort is "none".
+    #   - reasoning tokens count against max_completion_tokens; at default effort
+    #     gpt-6-luna spent a whole 1000-token cap on reasoning and returned no text.
+    # Before raising an effort, drop temperature for that model and raise the caps.
+    # Models not listed here get no reasoning_effort (older models reject it).
+    REASONING_EFFORT = {
+        "gpt-5.6-sol": "none",
+        "gpt-6-luna": "none",
+        "gpt-5.2": "none",
+    }
+
     # Rough per-call latency estimates (seconds) used only for the router's
     # "estimated time" display. Not measured - adjust once real timings exist.
     LATENCY_ESTIMATES = {
@@ -144,6 +158,12 @@ class ModelConfig:
         costs = cls.COSTS[model]
         return (input_tokens * costs["input"] / 1000) + (output_tokens * costs["output"] / 1000)
     
+    @classmethod
+    def request_options(cls, model: str) -> Dict[str, str]:
+        """Model-specific arguments to add to every Chat Completions request."""
+        effort = cls.REASONING_EFFORT.get(model)
+        return {"reasoning_effort": effort} if effort else {}
+
     @classmethod
     def get_available_models(cls) -> list:
         """Return list of available models with their configurations."""

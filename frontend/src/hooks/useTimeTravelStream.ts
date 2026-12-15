@@ -265,12 +265,12 @@ export function useTimeTravelStream(
       }
         
       case 'complete': {
-        const completeData = eventData as { success: boolean };
+        const succeeded = (eventData as { success?: boolean }).success ?? true;
         setResult(prev => ({
           ...prev,
-          isComplete: completeData.success ?? true,
+          isComplete: succeeded,
         }));
-        setProgress(100);
+        if (succeeded) setProgress(100);
         break;
       }
         
@@ -327,6 +327,7 @@ export function useTimeTravelStream(
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let failed = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -347,6 +348,7 @@ export function useTimeTravelStream(
             if (data.trim()) {
               try {
                 const event = JSON.parse(data) as StreamEvent;
+                if (event.type === 'error' && (event as any).recoverable === false) failed = true;
                 processEvent(event);
               } catch (parseError) {
                 console.warn('Failed to parse SSE event:', data, parseError);
@@ -355,6 +357,9 @@ export function useTimeTravelStream(
           }
         }
       }
+
+      // The error event already set the error and notified the caller
+      if (failed) return;
 
       // Calculate final time
       const totalTime = Date.now() - startTimeRef.current;

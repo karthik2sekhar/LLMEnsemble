@@ -31,6 +31,7 @@ from ..schemas import (
     ComplexityLevel, QueryIntent, QueryDomain, TemporalScope,
     ModelResponse, TokenUsage, CacheStatus
 )
+from ..utils.completions import AllModelsFailedError, extract_text
 from ..utils.logging import get_logger
 from ..utils.cache import cache_manager
 
@@ -180,15 +181,17 @@ class OptimizedOpenAIClient:
                     model=model,
                     messages=messages,
                     max_completion_tokens=max_tokens,
-                    temperature=temperature
+                    temperature=temperature,
+                    **ModelConfig.request_options(model)
                 ),
                 timeout=timeout
             )
             
+            content = extract_text(response, model)
             self.circuit_breaker.record_success()
             
             return {
-                "content": response.choices[0].message.content.strip(),
+                "content": content,
                 "usage": {
                     "prompt_tokens": response.usage.prompt_tokens,
                     "completion_tokens": response.usage.completion_tokens,
@@ -228,6 +231,7 @@ class TimeSnapshot:
     tokens_used: int = 0
     cost_estimate: float = 0.0
     response_time_seconds: float = 0.0
+    success: bool = True
 
 
 @dataclass
@@ -487,7 +491,8 @@ If something doesn't exist yet as of {date_str}, clearly state this."""
                 model_used=model,
                 tokens_used=0,
                 cost_estimate=0,
-                response_time_seconds=0
+                response_time_seconds=0,
+                success=False
             )
     
     async def generate_all_snapshots_parallel(
@@ -543,14 +548,15 @@ If something doesn't exist yet as of {date_str}, clearly state this."""
                     model_used=model,
                     tokens_used=0,
                     cost_estimate=0,
-                    response_time_seconds=0
+                    response_time_seconds=0,
+                    success=False
                 ))
             else:
                 results.append(snapshot)
         
         metrics.complete(
             success=True,
-            successful_snapshots=len([r for r in results if "Error" not in r.answer])
+            successful_snapshots=len([r for r in results if r.success])
         )
         
         return results
@@ -839,8 +845,13 @@ OUTLOOK: [future prediction]"""
         )
         perf_breakdown["parallel_snapshots_ms"] = (time.time() - step4_start) * 1000
         
+        answered = [s for s in snapshots if s.success]
+        if not answered:
+            raise AllModelsFailedError("All model calls failed. Please try again later.")
+        all_answered = len(answered) == len(snapshots)
+
         # Check if answers are identical
-        if self._check_answers_identical(snapshots):
+        if all_answered and self._check_answers_identical(snapshots):
             return TimeTravelResult(
                 question=question,
                 temporal_sensitivity=TemporalSensitivityLevel.LOW,
@@ -851,13 +862,14 @@ OUTLOOK: [future prediction]"""
         
         # 🚀 Step 5: BATCH key changes extraction (KEY OPTIMIZATION)
         step5_start = time.time()
-        snapshots = await self.extract_all_key_changes_batch(snapshots)
+        # Updates the snapshot objects in place; failed ones are left out
+        await self.extract_all_key_changes_batch(answered)
         perf_breakdown["batch_key_changes_ms"] = (time.time() - step5_start) * 1000
         
         # Step 6: Generate evolution narrative
         step6_start = time.time()
         narrative, insights, velocity, outlook = await self.generate_evolution_narrative(
-            question, snapshots
+            question, answered
         )
         perf_breakdown["evolution_narrative_ms"] = (time.time() - step6_start) * 1000
         
@@ -883,8 +895,9 @@ OUTLOOK: [future prediction]"""
             performance_breakdown=perf_breakdown
         )
         
-        # Cache result
-        self._cache[cache_key] = (result, datetime.now())
+        # Cache only complete results, so failures are retried on the next request
+        if all_answered and velocity != "unknown":
+            self._cache[cache_key] = (result, datetime.now())
         
         total_metrics.complete(
             success=True,

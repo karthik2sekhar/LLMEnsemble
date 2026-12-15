@@ -27,6 +27,7 @@ from ..schemas import (
     ComplexityLevel, QueryIntent, QueryDomain, TemporalScope,
     ModelResponse, TokenUsage, CacheStatus
 )
+from ..utils.completions import AllModelsFailedError, extract_text
 from ..utils.logging import get_logger
 from ..utils.cache import cache_manager
 
@@ -60,6 +61,7 @@ class TimeSnapshot:
     tokens_used: int = 0
     cost_estimate: float = 0.0
     response_time_seconds: float = 0.0
+    success: bool = True
 
 
 @dataclass
@@ -519,10 +521,11 @@ Provide a thorough, well-structured response with concrete details."""
                 ],
                 max_completion_tokens=max_tokens,
                 temperature=0.5,
+                **ModelConfig.request_options(model),
             )
             
             response_time = (datetime.now() - start_time).total_seconds()
-            answer = response.choices[0].message.content.strip()
+            answer = extract_text(response, model)
             
             # Calculate cost
             input_tokens = response.usage.prompt_tokens
@@ -533,7 +536,7 @@ Provide a thorough, well-structured response with concrete details."""
             
             # Extract key changes if we have a previous snapshot
             key_changes = []
-            if previous_snapshot:
+            if previous_snapshot and previous_snapshot.success:
                 key_changes = await self._extract_key_changes(
                     previous_snapshot.answer,
                     answer,
@@ -567,7 +570,8 @@ Provide a thorough, well-structured response with concrete details."""
                 model_used=model,
                 tokens_used=0,
                 cost_estimate=0,
-                response_time_seconds=0
+                response_time_seconds=0,
+                success=False
             )
     
     async def _extract_key_changes(
@@ -601,9 +605,10 @@ List 2-3 key changes or differences as bullet points (one line each). If no sign
                 ],
                 max_completion_tokens=200,
                 temperature=0.3,
+                **ModelConfig.request_options(self.settings.model_fast),
             )
             
-            changes_text = response.choices[0].message.content.strip()
+            changes_text = extract_text(response, self.settings.model_fast)
             
             # Parse bullet points
             changes = []
@@ -705,9 +710,10 @@ Analyze how the answer to this question evolved over time."""
                 ],
                 max_completion_tokens=600,
                 temperature=0.5,
+                **ModelConfig.request_options(self.settings.model_balanced),
             )
             
-            response_text = response.choices[0].message.content.strip()
+            response_text = extract_text(response, self.settings.model_balanced)
             
             # Parse the structured response
             narrative = ""
@@ -857,13 +863,18 @@ Analyze how the answer to this question evolved over time."""
             
             logger.debug(f"Generated snapshot for {label}: model={model_for_snapshots}, length={len(snapshot.answer)}")
         
+        answered = [s for s in snapshots if s.success]
+        if not answered:
+            raise AllModelsFailedError("All model calls failed. Please try again later.")
+        all_answered = len(answered) == len(snapshots)
+
         # Step 6: Validate routing quality
         routing_valid, validation_reason = self.validate_temporal_routing(snapshots)
         if not routing_valid:
             logger.warning(f"Temporal routing validation failed: {validation_reason}")
         
         # Step 7: Check if answers are identical (skip time-travel if so)
-        if self._check_answers_identical(snapshots):
+        if all_answered and self._check_answers_identical(snapshots):
             return TimeTravelResult(
                 question=question,
                 temporal_sensitivity=TemporalSensitivityLevel.LOW,
@@ -876,7 +887,7 @@ Analyze how the answer to this question evolved over time."""
         
         # Step 8: Generate evolution narrative
         narrative, insights, velocity, outlook = await self.generate_evolution_narrative(
-            question, snapshots
+            question, answered
         )
         
         # Calculate totals
@@ -899,8 +910,9 @@ Analyze how the answer to this question evolved over time."""
             routing_validation_passed=routing_valid
         )
         
-        # Cache the result
-        self._cache[cache_key] = (result, datetime.now())
+        # Cache only complete results, so failures are retried on the next request
+        if all_answered and velocity != "unknown":
+            self._cache[cache_key] = (result, datetime.now())
         
         logger.info(
             f"Time-travel answer generated: {len(snapshots)} snapshots, "

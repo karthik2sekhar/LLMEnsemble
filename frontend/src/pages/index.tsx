@@ -459,7 +459,7 @@ export default function Home() {
             />
             
             {/* Clear button - only show when not streaming */}
-            {!isStreaming && streamingResult?.isComplete && (
+            {!isStreaming && (streamingResult?.isComplete || streamingResult?.error) && (
               <div className="text-center">
                 <button
                   onClick={clearTimeTravelResponse}
